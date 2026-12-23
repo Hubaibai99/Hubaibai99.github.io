@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>二维码工具</title>
-<meta name="description" content="本地二维码工具：生成文字/链接二维码并导出 PNG，或上传图片解码；纠错等级 L/M/Q/H 标明可遮盖比例，纯浏览器处理不上传。" />
+<meta name="description" content="本地二维码工具：生成二维码导出 PNG，支持上传图片或打开摄像头实时扫码；优先 BarcodeDetector、回退 jsQR 多策略抗反光/倾斜识别，纯浏览器处理不上传。" />
 <style>
   :root {
     --bg: #f0f3f7;
@@ -386,13 +386,168 @@
     padding: 0 8px;
   }
 
+  .dec-actions {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .dec-actions button {
+    font-size: 13px;
+    padding: 0 10px;
+    min-height: 42px;
+    white-space: nowrap;
+  }
+  .dec-actions button.cam-on {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #fff;
+    font-weight: 600;
+  }
+  .dec-actions button.cam-on:hover:not(:disabled) {
+    filter: brightness(1.06);
+    background: var(--danger);
+  }
+  .cam-stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    min-height: 240px;
+    max-height: 360px;
+    background: #0e141b;
+    border-radius: var(--radius);
+    overflow: hidden;
+    margin-top: 12px;
+    border: 1px solid var(--line-strong);
+  }
+  .cam-stage[hidden] { display: none; }
+  .cam-stage video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    background: #0e141b;
+  }
+  .cam-stage video.mirrored {
+    transform: scaleX(-1);
+  }
+  .cam-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cam-viewfinder {
+    position: relative;
+    width: min(62%, 230px);
+    aspect-ratio: 1 / 1;
+    border-radius: 12px;
+    box-shadow: 0 0 0 9999px rgba(10, 16, 24, 0.45);
+    transition: box-shadow 0.2s ease, border-color 0.2s ease;
+  }
+  .cam-stage.hit .cam-viewfinder {
+    box-shadow: 0 0 0 9999px rgba(15, 123, 76, 0.22), 0 0 0 2px #2ecc71 inset;
+  }
+  .vf-corner {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    border-color: #fff;
+    border-style: solid;
+    border-width: 0;
+    opacity: 0.95;
+  }
+  .cam-stage.hit .vf-corner { border-color: #2ecc71; }
+  .vf-corner.tl { top: -1px; left: -1px; border-top-width: 3px; border-left-width: 3px; border-top-left-radius: 10px; }
+  .vf-corner.tr { top: -1px; right: -1px; border-top-width: 3px; border-right-width: 3px; border-top-right-radius: 10px; }
+  .vf-corner.bl { bottom: -1px; left: -1px; border-bottom-width: 3px; border-left-width: 3px; border-bottom-left-radius: 10px; }
+  .vf-corner.br { bottom: -1px; right: -1px; border-bottom-width: 3px; border-right-width: 3px; border-bottom-right-radius: 10px; }
+  .vf-line {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, #4dabf7, #fff, #4dabf7, transparent);
+    box-shadow: 0 0 8px rgba(77, 171, 247, 0.8);
+    animation: vfScan 2.2s ease-in-out infinite;
+    top: 8px;
+  }
+  .cam-stage.paused .vf-line,
+  .cam-stage.hit .vf-line {
+    animation-play-state: paused;
+    opacity: 0;
+  }
+  @keyframes vfScan {
+    0% { top: 8%; opacity: 0.25; }
+    12% { opacity: 1; }
+    88% { opacity: 1; }
+    100% { top: 90%; opacity: 0.25; }
+  }
+  .cam-hud-top,
+  .cam-hud-bottom {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    pointer-events: none;
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.2;
+  }
+  .cam-hud-top { top: 10px; }
+  .cam-hud-bottom { bottom: 10px; justify-content: center; }
+  .cam-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: rgba(14, 20, 27, 0.72);
+    color: #eef3f8;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+  .cam-pill .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #4dabf7;
+  }
+  .cam-stage.paused .cam-pill .dot { background: #fcc419; }
+  .cam-stage.hit .cam-pill .dot { background: #2ecc71; }
+  .result-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .result-link {
+    display: inline-flex;
+    align-items: center;
+    font-size: 13px;
+    color: var(--accent);
+    text-decoration: none;
+    padding: 0 10px;
+    min-height: 36px;
+    border-radius: 8px;
+  }
+  .result-link:hover { background: var(--accent-soft); }
+  .result-link[hidden] { display: none; }
+
   @media (max-width: 420px) {
     .row2 { grid-template-columns: 1fr; }
     .actions { grid-template-columns: 1fr; }
+    .dec-actions { grid-template-columns: 1fr 1fr; }
+    .dec-actions #camToggle { grid-column: 1 / -1; }
     button { min-height: 48px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    * { transition: none !important; }
+    * { transition: none !important; animation: none !important; }
   }
 </style>
 </head>
@@ -464,10 +619,36 @@
       </div>
 
       <div id="decPanel" hidden>
+        <div class="dec-actions">
+          <button type="button" class="primary" id="camToggle">打开摄像头</button>
+          <button type="button" id="camSnap" disabled>抓拍识别</button>
+          <button type="button" id="camSwitch" disabled>切换镜头</button>
+        </div>
+
         <div class="drop-dec" id="decDrop" tabindex="0" role="button" aria-label="选择二维码图片">
           <strong>点击选择，或拖入二维码图片</strong>
-          <span>支持 PNG / JPG / WebP 等浏览器可解码格式</span>
+          <span>支持 PNG / JPG / WebP · 也支持粘贴（Ctrl+V）图片</span>
           <input type="file" id="decFile" accept="image/*" />
+        </div>
+
+        <div class="cam-stage" id="camStage" hidden>
+          <video id="camVideo" autoplay playsinline muted></video>
+          <div class="cam-overlay" aria-hidden="true">
+            <div class="cam-viewfinder">
+              <span class="vf-corner tl"></span>
+              <span class="vf-corner tr"></span>
+              <span class="vf-corner bl"></span>
+              <span class="vf-corner br"></span>
+              <span class="vf-line"></span>
+            </div>
+          </div>
+          <div class="cam-hud-top">
+            <span class="cam-pill" id="camEnginePill"><span class="dot"></span><span id="camEngineText">准备中</span></span>
+            <span class="cam-pill" id="camFrameText">帧 0</span>
+          </div>
+          <div class="cam-hud-bottom">
+            <span class="cam-pill" id="camStratText">策略：全帧</span>
+          </div>
         </div>
 
         <div class="preview-box" id="decPreview" style="margin-top:12px;">
@@ -477,12 +658,15 @@
         <div class="field" style="margin-top:12px;">
           <div class="label-row">
             <label for="decResult">解码结果</label>
-            <button type="button" class="ghost" id="copyResult" disabled>复制</button>
+            <div class="result-tools">
+              <a class="result-link" id="openResultLink" href="#" target="_blank" rel="noopener noreferrer" hidden>打开链接 ↗</a>
+              <button type="button" class="ghost" id="copyResult" disabled>复制</button>
+            </div>
           </div>
           <textarea class="result-box" id="decResult" readonly data-placeholder="解码后显示在这里"></textarea>
         </div>
 
-        <p class="status" id="decStatus" style="margin-top:10px;">上传清晰、正对的二维码识别率最高；倾斜过大可能失败。</p>
+        <p class="status" id="decStatus" style="margin-top:10px;">优先使用 BarcodeDetector，自动回退 jsQR（attemptBoth），轮询全帧 / 中心裁剪 / 对比度抗反光 / 水平镜像 4 策略。</p>
       </div>
     </main>
 
@@ -1131,6 +1315,15 @@
   const decResult = $("decResult");
   const decStatus = $("decStatus");
   const copyResult = $("copyResult");
+  const openResultLink = $("openResultLink");
+  const camToggle = $("camToggle");
+  const camSnap = $("camSnap");
+  const camSwitch = $("camSwitch");
+  const camStage = $("camStage");
+  const camVideo = $("camVideo");
+  const camEngineText = $("camEngineText");
+  const camFrameText = $("camFrameText");
+  const camStratText = $("camStratText");
   let decUrl = null;
   let decToken = 0;
   let decTimer = null;
@@ -1140,12 +1333,32 @@
     decStatus.className = "status" + (kind ? " " + kind : "");
   }
 
+  function updateDecResult(text) {
+    decResult.value = text || "";
+    copyResult.disabled = !text;
+    const trimmed = (text || "").trim();
+    if (/^https?:\/\/\S+$/i.test(trimmed)) {
+      openResultLink.href = trimmed;
+      openResultLink.hidden = false;
+    } else {
+      openResultLink.removeAttribute("href");
+      openResultLink.hidden = true;
+    }
+  }
+
   function setMode(next) {
     modeBtns.forEach((btn) => {
       btn.setAttribute("aria-pressed", String(btn.getAttribute("data-mode") === next));
     });
     genPanel.hidden = next !== "gen";
     decPanel.hidden = next !== "dec";
+    if (next === "dec") {
+      // Pre-warm decoder engines when entering Decode tab
+      getBarcodeDetector();
+      ensureJsQR();
+    } else {
+      stopCamera();
+    }
   }
 
   modeBtns.forEach((btn) => {
@@ -1754,51 +1967,297 @@
     return v;
   }
 
-  function decodeImageElement(img) {
+  // —— Hybrid Decoder Engine: BarcodeDetector -> jsQR (attemptBoth) -> built-in fallback ——
+  const STRATEGIES = [
+    { key: "full", label: "全帧" },
+    { key: "crop", label: "中心裁剪" },
+    { key: "contrast", label: "对比度抗反光" },
+    { key: "mirror", label: "水平镜像" },
+  ];
+  const JSQR_CDNS = [
+    "https://registry.npmmirror.com/jsqr/1.4.0/files/dist/jsQR.js",
+    "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js",
+    "https://unpkg.com/jsqr@1.4.0/dist/jsQR.js",
+  ];
+  let barcodeDetectorCache; // undefined = unchecked, null = unavailable, else instance
+  let jsQRPromise = null;
+  const workCanvas = document.createElement("canvas");
+  const workCtx = workCanvas.getContext("2d", { willReadFrequently: true });
+
+  async function getBarcodeDetector() {
+    if (barcodeDetectorCache !== undefined) return barcodeDetectorCache;
+    if (typeof window === "undefined" || !("BarcodeDetector" in window)) {
+      barcodeDetectorCache = null;
+      return null;
+    }
+    try {
+      if (typeof window.BarcodeDetector.getSupportedFormats === "function") {
+        const fmts = await window.BarcodeDetector.getSupportedFormats();
+        if (!Array.isArray(fmts) || !fmts.includes("qr_code")) {
+          barcodeDetectorCache = null;
+          return null;
+        }
+      }
+      barcodeDetectorCache = new window.BarcodeDetector({ formats: ["qr_code"] });
+      return barcodeDetectorCache;
+    } catch {
+      barcodeDetectorCache = null;
+      return null;
+    }
+  }
+
+  function loadScript(src, timeoutMs = 6000) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        s.remove();
+        reject(new Error("timeout"));
+      }, timeoutMs);
+      s.src = src;
+      s.async = true;
+      s.crossOrigin = "anonymous";
+      s.onload = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      s.onerror = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        s.remove();
+        reject(new Error("load failed"));
+      };
+      document.head.appendChild(s);
+    });
+  }
+
+  function ensureJsQR() {
+    if (typeof window.jsQR === "function") return Promise.resolve(window.jsQR);
+    if (jsQRPromise) return jsQRPromise;
+    jsQRPromise = (async () => {
+      for (const url of JSQR_CDNS) {
+        try {
+          await loadScript(url, 5500);
+          if (typeof window.jsQR === "function") return window.jsQR;
+        } catch {
+          // try next CDN
+        }
+      }
+      jsQRPromise = null;
+      return null;
+    })();
+    return jsQRPromise;
+  }
+
+  // Percentile contrast stretch + glare roll-off for reflective screens / harsh lighting
+  function applyContrastAntiGlare(ctx, w, h) {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const total = w * h;
+    const gray = new Uint8Array(total);
+    const hist = new Uint32Array(256);
+
+    for (let i = 0, p = 0; i < total; i++, p += 4) {
+      const g = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+      gray[i] = g;
+      hist[g]++;
+    }
+
+    const lowTarget = total * 0.02;
+    const highTarget = total * 0.96; // trim top 4% specular glare
+    let acc = 0;
+    let minV = 0;
+    let maxV = 255;
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v];
+      if (acc >= lowTarget) { minV = v; break; }
+    }
+    acc = 0;
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v];
+      if (acc >= highTarget) { maxV = v; break; }
+    }
+    const span = Math.max(16, maxV - minV);
+
+    // Build lookup table: stretch shadows/midtones, gently compress blown-out glare, boost contrast
+    const lut = new Uint8Array(256);
+    for (let v = 0; v < 256; v++) {
+      let n = (v - minV) / span;
+      if (n < 0) n = 0;
+      else if (n > 1) n = 1;
+      // Soft gamma + midtone S-curve to separate dark/light modules under glare
+      n = Math.pow(n, 1.18);
+      const stretched = (n - 0.5) * 1.45 + 0.5;
+      lut[v] = stretched <= 0 ? 0 : stretched >= 1 ? 255 : Math.round(stretched * 255);
+    }
+
+    for (let i = 0, p = 0; i < total; i++, p += 4) {
+      const v = lut[gray[i]];
+      data[p] = v;
+      data[p + 1] = v;
+      data[p + 2] = v;
+      data[p + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return imgData;
+  }
+
+  // Adaptive local threshold (Bradley-Roth integral image) for shadowed / complex photos
+  function applyAdaptiveThreshold(ctx, w, h) {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const total = w * h;
+    const gray = new Uint8Array(total);
+    for (let i = 0, p = 0; i < total; i++, p += 4) {
+      gray[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+    }
+    const stride = w + 1;
+    const integral = new Uint32Array(stride * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let rowSum = 0;
+      const base = (y + 1) * stride;
+      const prev = y * stride;
+      const gRow = y * w;
+      for (let x = 0; x < w; x++) {
+        rowSum += gray[gRow + x];
+        integral[base + x + 1] = integral[prev + x + 1] + rowSum;
+      }
+    }
+    const radius = Math.max(8, Math.round(Math.min(w, h) / 24));
+    const bias = 0.88;
+    for (let y = 0; y < h; y++) {
+      const y1 = Math.max(0, y - radius);
+      const y2 = Math.min(h - 1, y + radius);
+      const r1 = y1 * stride;
+      const r2 = (y2 + 1) * stride;
+      const gRow = y * w;
+      for (let x = 0; x < w; x++) {
+        const x1 = Math.max(0, x - radius);
+        const x2 = Math.min(w - 1, x + radius);
+        const count = (x2 - x1 + 1) * (y2 - y1 + 1);
+        const sum = integral[r2 + x2 + 1] - integral[r1 + x2 + 1] - integral[r2 + x1] + integral[r1 + x1];
+        const v = gray[gRow + x] * count < sum * bias ? 0 : 255;
+        const p = (gRow + x) * 4;
+        data[p] = v;
+        data[p + 1] = v;
+        data[p + 2] = v;
+        data[p + 3] = 255;
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return imgData;
+  }
+
+  function renderStrategyCanvas(src, srcW, srcH, strategyKey, opts = {}) {
+    const maxSide = opts.maxSide || 1280;
+    const minSide = opts.minSide || 0;
+    const cropRatio = opts.cropRatio || 0.68;
+
+    let sx = 0, sy = 0, sw = srcW, sh = srcH;
+    if (strategyKey === "crop" || strategyKey === "cropAdaptive") {
+      const side = Math.max(1, Math.round(Math.min(srcW, srcH) * cropRatio));
+      sx = Math.round((srcW - side) / 2);
+      sy = Math.round((srcH - side) / 2);
+      sw = side;
+      sh = side;
+    }
+
+    let scale = Math.min(1, maxSide / Math.max(sw, sh));
+    if (minSide > 0 && Math.max(sw, sh) < minSide) {
+      scale = Math.min(2.5, minSide / Math.max(sw, sh));
+    }
+    const dw = Math.max(1, Math.round(sw * scale));
+    const dh = Math.max(1, Math.round(sh * scale));
+
+    workCanvas.width = dw;
+    workCanvas.height = dh;
+    workCtx.save();
+    workCtx.setTransform(1, 0, 0, 1, 0, 0);
+    workCtx.imageSmoothingEnabled = dw < sw;
+    if (strategyKey === "mirror") {
+      workCtx.translate(dw, 0);
+      workCtx.scale(-1, 1);
+    }
+    workCtx.fillStyle = "#ffffff";
+    workCtx.fillRect(0, 0, dw, dh);
+    workCtx.drawImage(src, sx, sy, sw, sh, 0, 0, dw, dh);
+    workCtx.restore();
+
+    let imageData = null;
+    if (strategyKey === "contrast") {
+      imageData = applyContrastAntiGlare(workCtx, dw, dh);
+    } else if (strategyKey === "adaptive" || strategyKey === "cropAdaptive") {
+      imageData = applyAdaptiveThreshold(workCtx, dw, dh);
+    }
+    return { canvas: workCanvas, width: dw, height: dh, imageData };
+  }
+
+  async function detectWithCanvas(prepared, detector, jsqrFn) {
+    if (detector) {
+      try {
+        const codes = await detector.detect(prepared.canvas);
+        if (codes && codes.length) {
+          for (const c of codes) {
+            if (c && typeof c.rawValue === "string" && c.rawValue.length) {
+              return { text: c.rawValue, engine: "BarcodeDetector", version: null };
+            }
+          }
+        }
+      } catch {
+        // fall through to jsQR
+      }
+    }
+    if (jsqrFn) {
+      try {
+        const imgData = prepared.imageData || workCtx.getImageData(0, 0, prepared.width, prepared.height);
+        const res = jsqrFn(imgData.data, prepared.width, prepared.height, {
+          inversionAttempts: "attemptBoth",
+        });
+        if (res && typeof res.data === "string" && res.data.length) {
+          return { text: res.data, engine: "jsQR", version: res.version || null };
+        }
+      } catch {
+        // ignore decode error
+      }
+    }
+    return null;
+  }
+
+  function decodeBuiltinFallback(src, srcW, srcH) {
     const maxSide = 1200;
-    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
-    const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
-    const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+    const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(img, 0, 0, w, h);
+    ctx.drawImage(src, 0, 0, w, h);
     const imageData = ctx.getImageData(0, 0, w, h);
     const { bw, width, height } = binarize(imageData);
 
-    // also try inverted
     for (const invert of [false, true]) {
       const bin = invert ? bw.map((v) => 1 - v) : bw;
-      let centers = findFinderCenters(bin, width, height);
+      const centers = findFinderCenters(bin, width, height);
       if (centers.length < 3) continue;
-      // pick 3 that form largest right-ish triangle
       let bestTri = null;
       let bestArea = 0;
       for (let i = 0; i < centers.length; i++) {
         for (let j = i + 1; j < centers.length; j++) {
           for (let k = j + 1; k < centers.length; k++) {
-            const a = centers[i];
-            const b = centers[j];
-            const c = centers[k];
+            const a = centers[i], b = centers[j], c = centers[k];
             const area = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
-            // assign TL/TR/BL: TL has min x+y, TR max x-min y, BL min x-max y roughly
             const pts = [a, b, c].slice().sort((p, q) => (p.x + p.y) - (q.x + q.y));
             const tl = pts[0];
-            const others = [a, b, c].filter((p) => p !== tl);
-            others.sort((p, q) => p.x - q.x);
-            const bl = others[0].x < others[1].x ? others[0] : others[1];
-            const tr = others[0].x < others[1].x ? others[1] : others[0];
-            // better: BL has larger y among leftish, TR has larger x
-            const withY = [a, b, c].slice().sort((p, q) => (p.x + p.y) - (q.x + q.y));
-            const tl2 = withY[0];
-            const rest = [a, b, c].filter((p) => p !== tl2);
-            rest.sort((p, q) => p.y - q.y);
-            const tr2 = rest[0].y < rest[1].y ? rest[0] : rest[1];
-            const bl2 = rest[0].y < rest[1].y ? rest[1] : rest[0];
+            const rest = [a, b, c].filter((p) => p !== tl).sort((p, q) => p.y - q.y);
             if (area > bestArea) {
               bestArea = area;
-              bestTri = { tl: tl2, tr: tr2, bl: bl2 };
+              bestTri = { tl, tr: rest[0], bl: rest[1] };
             }
           }
         }
@@ -1809,21 +2268,474 @@
         const modules = sampleMatrix(bin, width, height, bestTri, version);
         const text = decodeBitMatrix(modules, modules.length);
         if (text && text.length) {
-          return { text, version };
+          return { text, engine: "内置解码", version };
         }
-      } catch (e) {
+      } catch {
         // try next
       }
     }
-    throw new Error("未能识别该图片中的二维码，请换更清晰、正对的图");
+    return null;
   }
+
+  async function decodeSourceMultiStrategy(src, srcW, srcH, opts = {}) {
+    const detector = await getBarcodeDetector();
+    const jsqrFn = await ensureJsQR();
+    const maxSide = opts.maxSide || 1600;
+    const minSide = opts.minSide || 480;
+
+    // 1. Standard 4 strategies
+    for (const st of STRATEGIES) {
+      const prepared = renderStrategyCanvas(src, srcW, srcH, st.key, { maxSide, minSide });
+      const hit = await detectWithCanvas(prepared, detector, jsqrFn);
+      if (hit) return { ...hit, strategy: st.label };
+    }
+    // 2. Extra passes for complex / shadowed / dense / tiny-in-frame static images
+    if (opts.deep) {
+      const extras = [
+        { key: "adaptive", label: "局部自适应二值化", cropRatio: 0.68 },
+        { key: "cropAdaptive", label: "中心自适应二值化", cropRatio: 0.62 },
+        { key: "crop", label: "紧缩中心裁剪", cropRatio: 0.45 },
+      ];
+      for (const ex of extras) {
+        const prepared = renderStrategyCanvas(src, srcW, srcH, ex.key, {
+          maxSide,
+          minSide,
+          cropRatio: ex.cropRatio,
+        });
+        const hit = await detectWithCanvas(prepared, detector, jsqrFn);
+        if (hit) return { ...hit, strategy: ex.label };
+      }
+    }
+    // 3. Offline fallback when neither BarcodeDetector nor jsQR succeeded/loaded
+    if (!detector && !jsqrFn) {
+      const hit = decodeBuiltinFallback(src, srcW, srcH);
+      if (hit) return { ...hit, strategy: "内置全帧" };
+    }
+    throw new Error(
+      !detector && !jsqrFn
+        ? "未能识别，且 jsQR 加载失败；请检查网络或换更清晰的二维码图片"
+        : "未能识别该二维码，可尝试拉近/正对拍摄、避开反光或提高亮度"
+    );
+  }
+
+  // —— Camera Scanner (vanilla lifecycle equivalent of useEffect: srcObject bind + throttled loop) ——
+  const cam = {
+    active: false,
+    paused: false,
+    stream: null,
+    facingMode: "environment",
+    devices: [],
+    deviceIdx: -1,
+    deviceId: null,
+    frameCount: 0,
+    strategyIdx: 0,
+    rafId: 0,
+    lastScanTs: 0,
+    inFlight: false,
+    sessionToken: 0,
+    resolution: "",
+    focusLabel: "",
+    engineHint: "准备中",
+    unbindStream: null,
+    detector: null,
+    jsqrFn: null,
+  };
+  const SCAN_INTERVAL_MS = 130;
+
+  function updateCamHud(stratLabel) {
+    camEngineText.textContent = cam.engineHint;
+    const resPart = cam.resolution ? ` · ${cam.resolution}` : "";
+    const focusPart = cam.focusLabel ? ` · ${cam.focusLabel}` : "";
+    camFrameText.textContent = `帧 ${cam.frameCount}${resPart}${focusPart}`;
+    if (stratLabel) camStratText.textContent = `策略：${stratLabel}`;
+  }
+
+  function updateCamButtons() {
+    camToggle.textContent = cam.active ? (cam.paused ? "继续扫描" : "关闭摄像头") : "打开摄像头";
+    camToggle.classList.toggle("cam-on", cam.active && !cam.paused);
+    camToggle.classList.toggle("primary", !cam.active || cam.paused);
+    camSnap.disabled = !cam.active;
+    camSwitch.disabled = !cam.active;
+  }
+
+  // Idempotent video.srcObject binding with deterministic cleanup (useEffect mount/cleanup pattern)
+  function bindVideoStreamEffect(videoEl, stream, mirror) {
+    if (videoEl.srcObject !== stream) {
+      videoEl.srcObject = stream;
+    }
+    videoEl.playsInline = true;
+    videoEl.muted = true;
+    videoEl.classList.toggle("mirrored", !!mirror);
+    const playPromise = videoEl.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {});
+    }
+    return () => {
+      try { videoEl.pause(); } catch {}
+      if (videoEl.srcObject === stream) {
+        videoEl.srcObject = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach((t) => {
+          try { t.stop(); } catch {}
+        });
+      }
+    };
+  }
+
+  function stopScanLoop() {
+    if (cam.rafId) {
+      cancelAnimationFrame(cam.rafId);
+      cam.rafId = 0;
+    }
+  }
+
+  function cleanupCameraEffect() {
+    cam.sessionToken++;
+    stopScanLoop();
+    cam.inFlight = false;
+    cam.active = false;
+    cam.paused = false;
+    if (cam.unbindStream) {
+      cam.unbindStream();
+      cam.unbindStream = null;
+    } else if (cam.stream) {
+      cam.stream.getTracks().forEach((t) => {
+        try { t.stop(); } catch {}
+      });
+    }
+    cam.stream = null;
+    camStage.hidden = true;
+    camStage.classList.remove("paused", "hit");
+    decPreview.hidden = false;
+    updateCamButtons();
+  }
+
+  function stopCamera(statusMsg) {
+    const wasActive = cam.active;
+    cleanupCameraEffect();
+    if (wasActive && statusMsg) setDecStatus(statusMsg);
+  }
+
+  function isFrontFacing(track) {
+    const settings = track && typeof track.getSettings === "function" ? track.getSettings() : {};
+    if (settings.facingMode) return settings.facingMode === "user";
+    const label = (track && track.label ? track.label : "").toLowerCase();
+    return /front|user|前置|selfie|facetime/.test(label);
+  }
+
+  async function requestCameraStream(facingMode, deviceId) {
+    const baseVideo = {
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+    };
+    if (deviceId) baseVideo.deviceId = { exact: deviceId };
+    else baseVideo.facingMode = { ideal: facingMode };
+
+    // Try with continuous autofocus first, gracefully fall back if rejected
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { ...baseVideo, advanced: [{ focusMode: "continuous" }] },
+      });
+    } catch (err) {
+      if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+        throw err;
+      }
+      return await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: baseVideo,
+      });
+    }
+  }
+
+  async function applyContinuousFocusIfSupported(track) {
+    cam.focusLabel = "";
+    if (!track) return;
+    try {
+      const caps = typeof track.getCapabilities === "function" ? track.getCapabilities() : null;
+      if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+        await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+        cam.focusLabel = "连续对焦";
+      } else {
+        const st = typeof track.getSettings === "function" ? track.getSettings() : {};
+        if (st.focusMode === "continuous") cam.focusLabel = "连续对焦";
+      }
+    } catch {
+      cam.focusLabel = "";
+    }
+  }
+
+  async function refreshVideoDevices(currentTrack) {
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      cam.devices = list.filter((d) => d.kind === "videoinput");
+      const currentId = currentTrack && currentTrack.getSettings ? currentTrack.getSettings().deviceId : null;
+      if (currentId) {
+        cam.deviceIdx = cam.devices.findIndex((d) => d.deviceId === currentId);
+        cam.deviceId = currentId;
+      }
+    } catch {
+      cam.devices = [];
+    }
+  }
+
+  function handleCameraDecodeSuccess(hit) {
+    updateDecResult(hit.text);
+    cam.paused = true;
+    camStage.classList.add("paused", "hit");
+    cam.engineHint = hit.engine;
+    updateCamHud(hit.strategy);
+    updateCamButtons();
+    try { if (navigator.vibrate) navigator.vibrate(35); } catch {}
+    const vPart = hit.version ? ` · 版本 ${hit.version}` : "";
+    setDecStatus(`扫码成功 · ${hit.engine}（${hit.strategy}）${vPart} · ${charLen(hit.text)} 字符`, "ok");
+  }
+
+  function startScanLoop(sessionToken) {
+    stopScanLoop();
+    const tick = async (now) => {
+      if (sessionToken !== cam.sessionToken || !cam.active) return;
+      cam.rafId = requestAnimationFrame(tick);
+
+      if (cam.paused || cam.inFlight || document.hidden) return;
+      if (camVideo.readyState < 2 || !camVideo.videoWidth || !camVideo.videoHeight) return;
+      if (now - cam.lastScanTs < SCAN_INTERVAL_MS) return;
+
+      cam.lastScanTs = now;
+      cam.inFlight = true;
+      const strategy = STRATEGIES[cam.strategyIdx % STRATEGIES.length];
+      cam.strategyIdx++;
+      cam.frameCount++;
+      updateCamHud(strategy.label);
+
+      try {
+        // Lazily pick up jsQR once CDN script finishes loading
+        if (!cam.jsqrFn && typeof window.jsQR === "function") {
+          cam.jsqrFn = window.jsQR;
+          if (!cam.detector) cam.engineHint = "jsQR";
+        }
+        const prepared = renderStrategyCanvas(camVideo, camVideo.videoWidth, camVideo.videoHeight, strategy.key, {
+          maxSide: 1280,
+          minSide: 0,
+          cropRatio: 0.68,
+        });
+        let hit = await detectWithCanvas(prepared, cam.detector, cam.jsqrFn);
+        if (!hit && !cam.detector && !cam.jsqrFn) {
+          hit = decodeBuiltinFallback(camVideo, camVideo.videoWidth, camVideo.videoHeight);
+        }
+        if (sessionToken !== cam.sessionToken || !cam.active || cam.paused) return;
+        if (hit) {
+          handleCameraDecodeSuccess({ ...hit, strategy: strategy.label });
+        }
+      } catch {
+        // keep scanning on transient frame errors
+      } finally {
+        cam.inFlight = false;
+      }
+    };
+    cam.rafId = requestAnimationFrame(tick);
+  }
+
+  async function startCamera(opts = {}) {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      setDecStatus(
+        window.isSecureContext
+          ? "当前浏览器不支持摄像头 API，请改用上传图片识别"
+          : "浏览器要求在 HTTPS 或 localhost 环境下才能调用摄像头",
+        "err"
+      );
+      return;
+    }
+
+    // Cancel any previous session & image decode
+    decToken++;
+    if (decTimer) { clearTimeout(decTimer); decTimer = null; }
+    cleanupCameraEffect();
+    const myToken = cam.sessionToken;
+
+    if (opts.facingMode) cam.facingMode = opts.facingMode;
+    const requestedDeviceId = opts.deviceId !== undefined ? opts.deviceId : null;
+
+    camStage.hidden = false;
+    camStage.classList.remove("paused", "hit");
+    decPreview.hidden = true;
+    cam.frameCount = 0;
+    cam.strategyIdx = 0;
+    cam.lastScanTs = 0;
+    cam.resolution = "";
+    cam.focusLabel = "";
+    cam.engineHint = "启动中…";
+    updateCamHud("全帧");
+    setDecStatus("正在打开摄像头并请求 1280×720 / 连续对焦…");
+
+    // Start engine detection & jsQR load in parallel with camera open
+    const detectorPromise = getBarcodeDetector();
+    const jsqrLoadPromise = ensureJsQR();
+
+    let stream = null;
+    try {
+      stream = await requestCameraStream(cam.facingMode, requestedDeviceId);
+    } catch (err) {
+      if (myToken !== cam.sessionToken) return;
+      cleanupCameraEffect();
+      const name = err && err.name;
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        setDecStatus("摄像头权限被拒绝，请在浏览器地址栏允许访问后重试", "err");
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        setDecStatus("未检测到可用摄像头，请改用上传图片识别", "err");
+      } else if (name === "NotReadableError" || name === "TrackStartError") {
+        setDecStatus("摄像头正被其他程序占用，请关闭后重试", "err");
+      } else {
+        setDecStatus("无法打开摄像头：" + (err && err.message ? err.message : "未知错误"), "err");
+      }
+      return;
+    }
+
+    if (myToken !== cam.sessionToken) {
+      stream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+      return;
+    }
+
+    const track = stream.getVideoTracks()[0];
+    const mirrorPreview = isFrontFacing(track);
+    cam.stream = stream;
+    cam.active = true;
+    cam.paused = false;
+    cam.unbindStream = bindVideoStreamEffect(camVideo, stream, mirrorPreview);
+
+    await applyContinuousFocusIfSupported(track);
+    await refreshVideoDevices(track);
+    const settings = track && typeof track.getSettings === "function" ? track.getSettings() : {};
+    if (settings.width && settings.height) {
+      cam.resolution = `${settings.width}×${settings.height}`;
+    }
+
+    cam.detector = await detectorPromise;
+    cam.jsqrFn = typeof window.jsQR === "function" ? window.jsQR : null;
+    jsqrLoadPromise.then((fn) => {
+      if (myToken !== cam.sessionToken) return;
+      cam.jsqrFn = fn;
+      cam.engineHint = cam.detector && fn
+        ? "BarcodeDetector + jsQR"
+        : cam.detector
+          ? "BarcodeDetector"
+          : fn
+            ? "jsQR"
+            : "内置解码";
+      updateCamHud();
+    });
+
+    cam.engineHint = cam.detector
+      ? (cam.jsqrFn ? "BarcodeDetector + jsQR" : "BarcodeDetector")
+      : (cam.jsqrFn ? "jsQR" : "内置解码");
+
+    if (myToken !== cam.sessionToken) return;
+    updateCamHud("全帧");
+    updateCamButtons();
+    setDecStatus("摄像头已就绪，请将二维码对准取景框（可随时点「抓拍识别」）");
+    startScanLoop(myToken);
+  }
+
+  async function captureAndDecodeSnapshot() {
+    if (!cam.active || camVideo.readyState < 2 || !camVideo.videoWidth) {
+      setDecStatus("摄像头尚未出帧，请稍候再抓拍", "err");
+      return;
+    }
+    const vw = camVideo.videoWidth;
+    const vh = camVideo.videoHeight;
+    const snapCanvas = document.createElement("canvas");
+    snapCanvas.width = vw;
+    snapCanvas.height = vh;
+    const sCtx = snapCanvas.getContext("2d");
+    sCtx.drawImage(camVideo, 0, 0, vw, vh);
+
+    cam.paused = true;
+    camStage.classList.add("paused");
+    camStage.classList.remove("hit");
+    updateCamButtons();
+    setDecStatus("正在对抓拍帧执行多策略深度识别…");
+
+    // Show captured frame in preview box for inspection
+    decPreview.hidden = false;
+    snapCanvas.className = "dec-img";
+    showDecImage(snapCanvas);
+
+    try {
+      const hit = await decodeSourceMultiStrategy(snapCanvas, vw, vh, {
+        maxSide: 1440,
+        minSide: 480,
+        deep: true,
+      });
+      handleCameraDecodeSuccess(hit);
+    } catch (e) {
+      setDecStatus(e && e.message ? e.message : "抓拍识别失败，可点「继续扫描」重试", "err");
+    }
+  }
+
+  function switchCamera() {
+    if (!cam.active) return;
+    if (cam.devices.length > 1) {
+      const nextIdx = (cam.deviceIdx + 1) % cam.devices.length;
+      const nextDev = cam.devices[nextIdx];
+      cam.deviceIdx = nextIdx;
+      startCamera({ deviceId: nextDev.deviceId });
+    } else {
+      const nextFacing = cam.facingMode === "environment" ? "user" : "environment";
+      startCamera({ facingMode: nextFacing, deviceId: null });
+    }
+  }
+
+  camToggle.addEventListener("click", () => {
+    if (!cam.active) {
+      startCamera();
+    } else if (cam.paused) {
+      cam.paused = false;
+      cam.lastScanTs = 0;
+      camStage.classList.remove("paused", "hit");
+      decPreview.hidden = true;
+      updateCamButtons();
+      setDecStatus("已恢复实时扫描…");
+    } else {
+      stopCamera("已关闭摄像头");
+    }
+  });
+  camSnap.addEventListener("click", captureAndDecodeSnapshot);
+  camSwitch.addEventListener("click", switchCamera);
+
+  // Also allow pasting an image directly in Decode mode
+  document.addEventListener("paste", (e) => {
+    if (decPanel.hidden) return;
+    const items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type && item.type.indexOf("image/") === 0) {
+        const f = item.getAsFile();
+        if (f) {
+          e.preventDefault();
+          loadDecFile(f);
+          break;
+        }
+      }
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && cam.active && !cam.paused) {
+      cam.paused = true;
+      camStage.classList.add("paused");
+      updateCamButtons();
+    }
+  });
+  window.addEventListener("pagehide", cleanupCameraEffect);
 
   async function loadDecFile(file) {
     if (!file || !file.type || file.type.indexOf("image/") !== 0) {
       setDecStatus("请选择图片文件", "err");
       return;
     }
-    // invalidate any in-flight decode from a previous upload
+    // Close camera when switching to an uploaded image
+    cleanupCameraEffect();
     const token = ++decToken;
     if (decTimer) {
       clearTimeout(decTimer);
@@ -1833,24 +2745,30 @@
       URL.revokeObjectURL(decUrl);
       decUrl = null;
     }
-    // reset UI immediately so stale text cannot linger
-    decResult.value = "";
-    copyResult.disabled = true;
-    setDecStatus("正在解码…");
+    updateDecResult("");
+    setDecStatus("正在使用多策略引擎解码…");
 
     decUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       if (token !== decToken) return;
       showDecImage(img);
-      decTimer = setTimeout(() => {
+      decTimer = setTimeout(async () => {
         if (token !== decToken) return;
         try {
-          const { text, version } = decodeImageElement(img);
+          const hit = await decodeSourceMultiStrategy(
+            img,
+            img.naturalWidth || img.width,
+            img.naturalHeight || img.height,
+            { maxSide: 1600, minSide: 480, deep: true }
+          );
           if (token !== decToken) return;
-          decResult.value = text;
-          copyResult.disabled = !text;
-          setDecStatus(`识别成功 · 版本 ${version} · ${charLen(text)} 字符`, "ok");
+          updateDecResult(hit.text);
+          const vPart = hit.version ? ` · 版本 ${hit.version}` : "";
+          setDecStatus(
+            `识别成功 · ${hit.engine}（${hit.strategy}）${vPart} · ${charLen(hit.text)} 字符`,
+            "ok"
+          );
         } catch (e) {
           if (token !== decToken) return;
           setDecStatus(e && e.message ? e.message : "解码失败", "err");
@@ -1918,6 +2836,7 @@
   });
 
   window.addEventListener("beforeunload", () => {
+    cleanupCameraEffect();
     if (decUrl) URL.revokeObjectURL(decUrl);
   });
 })();

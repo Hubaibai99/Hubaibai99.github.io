@@ -15,7 +15,7 @@
     <atom:link href="https://www.xhwv.cn/atom.xml" rel="self" type="application/rss+xml"/>
     
     <description>胡摆摆的个人技术博客，分享编程经验、技术见解和生活感悟</description>
-    <pubDate>Sat, 15 Aug 2026 08:26:22 GMT</pubDate>
+    <pubDate>Wed, 23 Dec 2026 06:22:31 GMT</pubDate>
     <generator>http://hexo.io/</generator>
     
     <item>
@@ -38,8 +38,10 @@
       
       
       
+      <category domain="https://www.xhwv.cn/categories/%E6%95%88%E7%8E%87%E5%B7%A5%E5%85%B7/">效率工具</category>
       
-      <category domain="https://www.xhwv.cn/tags/markdwon/">markdwon</category>
+      
+      <category domain="https://www.xhwv.cn/tags/markdown/">markdown</category>
       
       <category domain="https://www.xhwv.cn/tags/typora/">typora</category>
       
@@ -64,6 +66,8 @@
       
       
       
+      
+      <category domain="https://www.xhwv.cn/categories/%E9%97%AE%E9%A2%98%E6%8E%92%E6%9F%A5/">问题排查</category>
       
       
       <category domain="https://www.xhwv.cn/tags/pycharm/">pycharm</category>
@@ -92,6 +96,8 @@
       
       
       
+      <category domain="https://www.xhwv.cn/categories/%E7%A1%AC%E4%BB%B6%E6%8A%98%E8%85%BE/">硬件折腾</category>
+      
       
       <category domain="https://www.xhwv.cn/tags/%E9%AD%94%E7%99%BE%E7%9B%92/">魔百盒</category>
       
@@ -116,6 +122,8 @@
       
       
       
+      
+      <category domain="https://www.xhwv.cn/categories/%E9%97%AE%E9%A2%98%E6%8E%92%E6%9F%A5/">问题排查</category>
       
       
       <category domain="https://www.xhwv.cn/tags/hexo%E4%BC%98%E5%8C%96/">hexo优化</category>
@@ -142,6 +150,8 @@
       
       
       
+      <category domain="https://www.xhwv.cn/categories/%E9%97%AE%E9%A2%98%E6%8E%92%E6%9F%A5/">问题排查</category>
+      
       
       <category domain="https://www.xhwv.cn/tags/Git/">Git</category>
       
@@ -166,6 +176,8 @@
       
       
       
+      
+      <category domain="https://www.xhwv.cn/categories/%E9%97%AE%E9%A2%98%E6%8E%92%E6%9F%A5/">问题排查</category>
       
       
       <category domain="https://www.xhwv.cn/tags/anaconda/">anaconda</category>
@@ -308,6 +320,8 @@
       
       
       
+      <category domain="https://www.xhwv.cn/categories/Python%E6%95%B0%E6%8D%AE%E5%88%86%E6%9E%90/">Python数据分析</category>
+      
       
       <category domain="https://www.xhwv.cn/tags/Numpy/">Numpy</category>
       
@@ -332,6 +346,8 @@
       
       
       
+      
+      <category domain="https://www.xhwv.cn/categories/%E5%8D%9A%E5%AE%A2%E4%BC%98%E5%8C%96/">博客优化</category>
       
       
       <category domain="https://www.xhwv.cn/tags/%E7%99%BD%E5%AB%96/">白嫖</category>
@@ -361,6 +377,8 @@
       
       
       
+      
+      <category domain="https://www.xhwv.cn/categories/Python%E6%95%B0%E6%8D%AE%E5%88%86%E6%9E%90/">Python数据分析</category>
       
       
       <category domain="https://www.xhwv.cn/tags/pandas/">pandas</category>

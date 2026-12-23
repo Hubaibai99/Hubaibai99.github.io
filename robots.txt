@@ -4,7 +4,7 @@ Allow: /archives/
 Allow: /categories/
 Allow: /tags/
 Allow: /link/
-Allow: /about/
+Allow: /lab/
 
 Disallow: /vendors/
 Disallow: /js/
