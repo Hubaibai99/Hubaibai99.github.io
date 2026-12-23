@@ -485,9 +485,9 @@
     88% { opacity: 1; }
     100% { top: 90%; opacity: 0.25; }
   }
-  .cam-hud-top,
-  .cam-hud-bottom {
+  .cam-hud-top {
     position: absolute;
+    top: 10px;
     left: 10px;
     right: 10px;
     display: flex;
@@ -500,8 +500,6 @@
     font-size: 11px;
     line-height: 1.2;
   }
-  .cam-hud-top { top: 10px; }
-  .cam-hud-bottom { bottom: 10px; justify-content: center; }
   .cam-pill {
     display: inline-flex;
     align-items: center;
@@ -645,9 +643,6 @@
           <div class="cam-hud-top">
             <span class="cam-pill" id="camEnginePill"><span class="dot"></span><span id="camEngineText">准备中</span></span>
             <span class="cam-pill" id="camFrameText">帧 0</span>
-          </div>
-          <div class="cam-hud-bottom">
-            <span class="cam-pill" id="camStratText">策略：全帧</span>
           </div>
         </div>
 
@@ -1323,7 +1318,6 @@
   const camVideo = $("camVideo");
   const camEngineText = $("camEngineText");
   const camFrameText = $("camFrameText");
-  const camStratText = $("camStratText");
   let decUrl = null;
   let decToken = 0;
   let decTimer = null;
@@ -2054,45 +2048,97 @@
     return jsQRPromise;
   }
 
-  // Percentile contrast stretch + glare roll-off for reflective screens / harsh lighting
-  function applyContrastAntiGlare(ctx, w, h) {
+  const meterCanvas = document.createElement("canvas");
+  meterCanvas.width = 64;
+  meterCanvas.height = 64;
+  const meterCtx = meterCanvas.getContext("2d", { willReadFrequently: true });
+
+  // Measure center viewfinder luminance distribution for hardware AE & software anti-overexposure
+  function measureSceneLuminance(src, srcW, srcH, cropRatio = 0.68) {
+    const side = Math.max(1, Math.round(Math.min(srcW, srcH) * cropRatio));
+    const sx = Math.round((srcW - side) / 2);
+    const sy = Math.round((srcH - side) / 2);
+    meterCtx.drawImage(src, sx, sy, side, side, 0, 0, 64, 64);
+    const d = meterCtx.getImageData(0, 0, 64, 64).data;
+    const total = 64 * 64;
+    const hist = new Uint32Array(256);
+    let sum = 0;
+    let clipped = 0;
+    let dark = 0;
+    for (let i = 0, p = 0; i < total; i++, p += 4) {
+      const g = (d[p] * 77 + d[p + 1] * 150 + d[p + 2] * 29) >> 8;
+      sum += g;
+      hist[g]++;
+      if (g >= 242) clipped++;
+      if (g <= 25) dark++;
+    }
+    const mean = sum / total;
+    let acc = 0;
+    let p50 = 128;
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v];
+      if (acc >= total * 0.5) { p50 = v; break; }
+    }
+    const clippedRatio = clipped / total;
+    const darkRatio = dark / total;
+    const isOverexposed = mean > 170 || p50 > 184 || clippedRatio > 0.16;
+    const isSevereOverexposed = mean > 205 || p50 > 218 || clippedRatio > 0.30;
+    const isUnderexposed = mean < 78 && clippedRatio < 0.02;
+    return { mean, p50, clippedRatio, darkRatio, isOverexposed, isSevereOverexposed, isUnderexposed };
+  }
+
+  // Exposure-adaptive contrast stretch + anti-overexposure gamma + glare roll-off
+  function applyContrastAntiGlare(ctx, w, h, forcedOverexpose = false) {
     const imgData = ctx.getImageData(0, 0, w, h);
     const data = imgData.data;
     const total = w * h;
     const gray = new Uint8Array(total);
     const hist = new Uint32Array(256);
+    let sum = 0;
+    let clipped = 0;
 
     for (let i = 0, p = 0; i < total; i++, p += 4) {
       const g = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
       gray[i] = g;
       hist[g]++;
+      sum += g;
+      if (g >= 242) clipped++;
     }
 
-    const lowTarget = total * 0.02;
-    const highTarget = total * 0.96; // trim top 4% specular glare
-    let acc = 0;
-    let minV = 0;
-    let maxV = 255;
-    for (let v = 0; v < 256; v++) {
-      acc += hist[v];
-      if (acc >= lowTarget) { minV = v; break; }
-    }
-    acc = 0;
-    for (let v = 0; v < 256; v++) {
-      acc += hist[v];
-      if (acc >= highTarget) { maxV = v; break; }
-    }
-    const span = Math.max(16, maxV - minV);
+    const mean = sum / total;
+    const clippedRatio = clipped / total;
+    const percentile = (q) => {
+      const target = total * q;
+      let acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= target) return v;
+      }
+      return 255;
+    };
+    const p50 = percentile(0.5);
+    const overexposed = forcedOverexpose || mean > 170 || p50 > 184 || clippedRatio > 0.15;
+    const underexposed = !overexposed && mean < 82;
 
-    // Build lookup table: stretch shadows/midtones, gently compress blown-out glare, boost contrast
+    const minV = percentile(overexposed ? 0.01 : 0.02);
+    const maxV = percentile(overexposed ? 0.90 : 0.96);
+    const span = Math.max(12, maxV - minV);
+
+    // Pull washed-out gray modules down aggressively on overexposed frames; brighten dark frames
+    const gamma = overexposed
+      ? Math.min(2.8, Math.max(1.75, 1.65 + (Math.max(p50, mean) - 160) / 65))
+      : underexposed
+        ? 0.62
+        : 1.15;
+    const contrast = overexposed ? 1.65 : 1.42;
+
     const lut = new Uint8Array(256);
     for (let v = 0; v < 256; v++) {
       let n = (v - minV) / span;
       if (n < 0) n = 0;
       else if (n > 1) n = 1;
-      // Soft gamma + midtone S-curve to separate dark/light modules under glare
-      n = Math.pow(n, 1.18);
-      const stretched = (n - 0.5) * 1.45 + 0.5;
+      n = Math.pow(n, gamma);
+      const stretched = (n - 0.5) * contrast + 0.5;
       lut[v] = stretched <= 0 ? 0 : stretched >= 1 ? 255 : Math.round(stretched * 255);
     }
 
@@ -2107,8 +2153,8 @@
     return imgData;
   }
 
-  // Adaptive local threshold (Bradley-Roth integral image) for shadowed / complex photos
-  function applyAdaptiveThreshold(ctx, w, h) {
+  // Adaptive local threshold (Bradley-Roth integral image) for shadowed / overexposed / complex photos
+  function applyAdaptiveThreshold(ctx, w, h, bias = 0.88) {
     const imgData = ctx.getImageData(0, 0, w, h);
     const data = imgData.data;
     const total = w * h;
@@ -2129,7 +2175,6 @@
       }
     }
     const radius = Math.max(8, Math.round(Math.min(w, h) / 24));
-    const bias = 0.88;
     for (let y = 0; y < h; y++) {
       const y1 = Math.max(0, y - radius);
       const y2 = Math.min(h - 1, y + radius);
@@ -2159,7 +2204,7 @@
     const cropRatio = opts.cropRatio || 0.68;
 
     let sx = 0, sy = 0, sw = srcW, sh = srcH;
-    if (strategyKey === "crop" || strategyKey === "cropAdaptive") {
+    if (strategyKey === "crop" || strategyKey === "cropAdaptive" || strategyKey === "cropAntiOver") {
       const side = Math.max(1, Math.round(Math.min(srcW, srcH) * cropRatio));
       sx = Math.round((srcW - side) / 2);
       sy = Math.round((srcH - side) / 2);
@@ -2190,9 +2235,16 @@
 
     let imageData = null;
     if (strategyKey === "contrast") {
-      imageData = applyContrastAntiGlare(workCtx, dw, dh);
+      imageData = opts.severeOverexposed
+        ? applyAdaptiveThreshold(workCtx, dw, dh, 0.94)
+        : applyContrastAntiGlare(workCtx, dw, dh, !!opts.overexposed);
+    } else if (strategyKey === "cropAntiOver" || strategyKey === "antiOver") {
+      imageData = applyContrastAntiGlare(workCtx, dw, dh, true);
+    } else if (strategyKey === "crop" && opts.overexposed) {
+      // Automatically pull down highlights on center crop when scene is overexposed
+      imageData = applyContrastAntiGlare(workCtx, dw, dh, true);
     } else if (strategyKey === "adaptive" || strategyKey === "cropAdaptive") {
-      imageData = applyAdaptiveThreshold(workCtx, dw, dh);
+      imageData = applyAdaptiveThreshold(workCtx, dw, dh, opts.bias || 0.89);
     }
     return { canvas: workCanvas, width: dw, height: dh, imageData };
   }
@@ -2289,11 +2341,13 @@
       const hit = await detectWithCanvas(prepared, detector, jsqrFn);
       if (hit) return { ...hit, strategy: st.label };
     }
-    // 2. Extra passes for complex / shadowed / dense / tiny-in-frame static images
+    // 2. Extra passes for overexposed / shadowed / dense / tiny-in-frame static images
     if (opts.deep) {
       const extras = [
-        { key: "adaptive", label: "局部自适应二值化", cropRatio: 0.68 },
-        { key: "cropAdaptive", label: "中心自适应二值化", cropRatio: 0.62 },
+        { key: "antiOver", label: "抗过曝", cropRatio: 0.68 },
+        { key: "cropAntiOver", label: "中心抗过曝", cropRatio: 0.62 },
+        { key: "adaptive", label: "局部自适应二值化", cropRatio: 0.68, bias: 0.92 },
+        { key: "cropAdaptive", label: "中心自适应二值化", cropRatio: 0.62, bias: 0.92 },
         { key: "crop", label: "紧缩中心裁剪", cropRatio: 0.45 },
       ];
       for (const ex of extras) {
@@ -2301,6 +2355,7 @@
           maxSide,
           minSide,
           cropRatio: ex.cropRatio,
+          bias: ex.bias,
         });
         const hit = await detectWithCanvas(prepared, detector, jsqrFn);
         if (hit) return { ...hit, strategy: ex.label };
@@ -2335,19 +2390,25 @@
     sessionToken: 0,
     resolution: "",
     focusLabel: "",
+    lightLabel: "",
     engineHint: "准备中",
+    evCaps: null,
+    evValue: 0,
+    lastEvAdjustTs: 0,
+    evAdjusting: false,
     unbindStream: null,
     detector: null,
     jsqrFn: null,
   };
   const SCAN_INTERVAL_MS = 130;
+  const EV_ADJUST_INTERVAL_MS = 850;
 
-  function updateCamHud(stratLabel) {
+  function updateCamHud() {
     camEngineText.textContent = cam.engineHint;
     const resPart = cam.resolution ? ` · ${cam.resolution}` : "";
     const focusPart = cam.focusLabel ? ` · ${cam.focusLabel}` : "";
-    camFrameText.textContent = `帧 ${cam.frameCount}${resPart}${focusPart}`;
-    if (stratLabel) camStratText.textContent = `策略：${stratLabel}`;
+    const lightPart = cam.lightLabel ? ` · ${cam.lightLabel}` : "";
+    camFrameText.textContent = `帧 ${cam.frameCount}${resPart}${focusPart}${lightPart}`;
   }
 
   function updateCamButtons() {
@@ -2405,6 +2466,10 @@
       });
     }
     cam.stream = null;
+    cam.evCaps = null;
+    cam.evValue = 0;
+    cam.evAdjusting = false;
+    cam.lightLabel = "";
     camStage.hidden = true;
     camStage.classList.remove("paused", "hit");
     decPreview.hidden = false;
@@ -2432,37 +2497,115 @@
     if (deviceId) baseVideo.deviceId = { exact: deviceId };
     else baseVideo.facingMode = { ideal: facingMode };
 
-    // Try with continuous autofocus first, gracefully fall back if rejected
+    // Try with continuous autofocus & auto-exposure first, gracefully fall back if rejected
     try {
       return await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { ...baseVideo, advanced: [{ focusMode: "continuous" }] },
+        video: {
+          ...baseVideo,
+          advanced: [{ focusMode: "continuous", exposureMode: "continuous" }],
+        },
       });
     } catch (err) {
       if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
         throw err;
       }
-      return await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: baseVideo,
-      });
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { ...baseVideo, advanced: [{ focusMode: "continuous" }] },
+        });
+      } catch (err2) {
+        if (err2 && (err2.name === "NotAllowedError" || err2.name === "PermissionDeniedError")) {
+          throw err2;
+        }
+        return await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: baseVideo,
+        });
+      }
     }
   }
 
-  async function applyContinuousFocusIfSupported(track) {
+  async function applyCameraAutoControlsIfSupported(track) {
     cam.focusLabel = "";
+    cam.evCaps = null;
+    cam.evValue = 0;
     if (!track) return;
     try {
       const caps = typeof track.getCapabilities === "function" ? track.getCapabilities() : null;
+      const st = typeof track.getSettings === "function" ? track.getSettings() : {};
+      const adv = {};
       if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
-        await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+        adv.focusMode = "continuous";
+      }
+      if (caps && Array.isArray(caps.exposureMode) && caps.exposureMode.includes("continuous")) {
+        adv.exposureMode = "continuous";
+      }
+      if (caps && Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes("continuous")) {
+        adv.whiteBalanceMode = "continuous";
+      }
+      if (Object.keys(adv).length > 0) {
+        try {
+          await track.applyConstraints({ advanced: [adv] });
+        } catch {
+          if (adv.focusMode) {
+            try { await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
+          }
+        }
+      }
+      if (adv.focusMode === "continuous" || st.focusMode === "continuous") {
         cam.focusLabel = "连续对焦";
-      } else {
-        const st = typeof track.getSettings === "function" ? track.getSettings() : {};
-        if (st.focusMode === "continuous") cam.focusLabel = "连续对焦";
+      }
+      if (caps && caps.exposureCompensation && typeof caps.exposureCompensation.min === "number" && typeof caps.exposureCompensation.max === "number") {
+        const ec = caps.exposureCompensation;
+        cam.evCaps = {
+          min: ec.min,
+          max: ec.max,
+          step: typeof ec.step === "number" && ec.step > 0 ? ec.step : 0.25,
+        };
+        cam.evValue = typeof st.exposureCompensation === "number" ? st.exposureCompensation : 0;
       }
     } catch {
       cam.focusLabel = "";
+      cam.evCaps = null;
+    }
+  }
+
+  // Dynamically lower/raise camera EV when viewfinder is overexposed or too dark
+  async function maybeAdjustHardwareExposure(track, stats, now) {
+    if (!track || !cam.evCaps || cam.evAdjusting) return;
+    if (now - cam.lastEvAdjustTs < EV_ADJUST_INTERVAL_MS) return;
+
+    const { min, max, step } = cam.evCaps;
+    let delta = 0;
+    if (stats.isSevereOverexposed) {
+      delta = -Math.max(step * 2, 0.5);
+    } else if (stats.isOverexposed) {
+      delta = -Math.max(step, 0.25);
+    } else if (stats.isUnderexposed) {
+      delta = Math.max(step, 0.25);
+    } else if (cam.evValue < -step && stats.mean < 125 && stats.clippedRatio < 0.04) {
+      // Gently recover EV back toward 0 once glare is gone
+      delta = Math.min(Math.abs(cam.evValue), Math.max(step, 0.25));
+    }
+    if (delta === 0) return;
+
+    const rawNext = Math.max(min, Math.min(max, cam.evValue + delta));
+    const snapped = Math.round(rawNext / step) * step;
+    const clamped = Math.max(min, Math.min(max, Number(snapped.toFixed(2))));
+    if (Math.abs(clamped - cam.evValue) < 1e-4) return;
+
+    cam.lastEvAdjustTs = now;
+    cam.evAdjusting = true;
+    try {
+      await track.applyConstraints({ advanced: [{ exposureCompensation: clamped }] });
+      cam.evValue = clamped;
+    } catch {
+      // Disable further EV writes if driver refuses them at runtime
+      cam.evCaps = null;
+    } finally {
+      cam.evAdjusting = false;
     }
   }
 
@@ -2485,7 +2628,7 @@
     cam.paused = true;
     camStage.classList.add("paused", "hit");
     cam.engineHint = hit.engine;
-    updateCamHud(hit.strategy);
+    updateCamHud();
     updateCamButtons();
     try { if (navigator.vibrate) navigator.vibrate(35); } catch {}
     const vPart = hit.version ? ` · 版本 ${hit.version}` : "";
@@ -2507,7 +2650,6 @@
       const strategy = STRATEGIES[cam.strategyIdx % STRATEGIES.length];
       cam.strategyIdx++;
       cam.frameCount++;
-      updateCamHud(strategy.label);
 
       try {
         // Lazily pick up jsQR once CDN script finishes loading
@@ -2515,10 +2657,26 @@
           cam.jsqrFn = window.jsQR;
           if (!cam.detector) cam.engineHint = "jsQR";
         }
+        const stats = measureSceneLuminance(camVideo, camVideo.videoWidth, camVideo.videoHeight, 0.68);
+        const track = cam.stream ? cam.stream.getVideoTracks()[0] : null;
+        if (track) maybeAdjustHardwareExposure(track, stats, now);
+
+        const evSuffix = cam.evCaps && Math.abs(cam.evValue) >= 0.05
+          ? ` EV${cam.evValue > 0 ? "+" : ""}${cam.evValue.toFixed(1)}`
+          : "";
+        cam.lightLabel = stats.isOverexposed
+          ? `压高光${evSuffix}`
+          : stats.isUnderexposed
+            ? `提亮${evSuffix}`
+            : evSuffix.trim();
+        updateCamHud();
+
         const prepared = renderStrategyCanvas(camVideo, camVideo.videoWidth, camVideo.videoHeight, strategy.key, {
           maxSide: 1280,
           minSide: 0,
           cropRatio: 0.68,
+          overexposed: stats.isOverexposed,
+          severeOverexposed: stats.isSevereOverexposed,
         });
         let hit = await detectWithCanvas(prepared, cam.detector, cam.jsqrFn);
         if (!hit && !cam.detector && !cam.jsqrFn) {
@@ -2565,9 +2723,10 @@
     cam.lastScanTs = 0;
     cam.resolution = "";
     cam.focusLabel = "";
+    cam.lightLabel = "";
     cam.engineHint = "启动中…";
-    updateCamHud("全帧");
-    setDecStatus("正在打开摄像头并请求 1280×720 / 连续对焦…");
+    updateCamHud();
+    setDecStatus("正在打开摄像头并请求 1280×720 / 连续对焦 / 自动曝光…");
 
     // Start engine detection & jsQR load in parallel with camera open
     const detectorPromise = getBarcodeDetector();
@@ -2604,7 +2763,7 @@
     cam.paused = false;
     cam.unbindStream = bindVideoStreamEffect(camVideo, stream, mirrorPreview);
 
-    await applyContinuousFocusIfSupported(track);
+    await applyCameraAutoControlsIfSupported(track);
     await refreshVideoDevices(track);
     const settings = track && typeof track.getSettings === "function" ? track.getSettings() : {};
     if (settings.width && settings.height) {
@@ -2631,7 +2790,7 @@
       : (cam.jsqrFn ? "jsQR" : "内置解码");
 
     if (myToken !== cam.sessionToken) return;
-    updateCamHud("全帧");
+    updateCamHud();
     updateCamButtons();
     setDecStatus("摄像头已就绪，请将二维码对准取景框（可随时点「抓拍识别」）");
     startScanLoop(myToken);
